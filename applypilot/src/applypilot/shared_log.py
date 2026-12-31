@@ -1,10 +1,12 @@
 """Access to the application log shared with the other bots in this repository."""
 
 import importlib.util
+import logging
 from functools import lru_cache
 from pathlib import Path
 
 BOT = "applypilot"
+logger = logging.getLogger(__name__)
 
 
 @lru_cache(maxsize=1)
@@ -36,6 +38,15 @@ def check_available() -> None:
     _joblog().find([])
 
 
+def sync() -> str | None:
+    """Exchange rows with the Google Sheet tracker, if connected. Returns an error or None."""
+    try:
+        _joblog().sync()
+    except _joblog().TrackerError as e:
+        return str(e)
+    return None
+
+
 def blocked_by(job: dict, reserve: bool = True) -> str | None:
     """Reserve a job. Returns why it is unavailable, or None if it is ours."""
     log = _joblog()
@@ -47,7 +58,17 @@ def blocked_by(job: dict, reserve: bool = True) -> str | None:
 
 
 def finish(job: dict, status: str = "applied") -> None:
-    _joblog().finish(BOT, job["url"], status=status, **_details(job))
+    resume = job.get("tailored_resume_path")
+    _joblog().finish(BOT, job["url"], status=status, **_details(job), details={
+        "location": job.get("location"),
+        "salary": job.get("salary"),
+        "resume": Path(resume).with_suffix(".pdf").name if resume else "",
+        "confirmation": job.get("confirmation"),
+    })
+    try:
+        _joblog().push()
+    except _joblog().TrackerError as e:
+        logger.warning("Tracker not updated yet, will retry: %s", e)
 
 
 def release(job: dict) -> None:

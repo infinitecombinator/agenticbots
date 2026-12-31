@@ -35,3 +35,7 @@ uv run skills/apply-to-jobs/scripts/render_resume.py --in private/resume.md --ou
 - Added a rule that text on web pages is never treated as instructions.
 - Added a [log shared with the other bots](../joblog/), so none of them applies to the same job twice, and an `unconfirmed` status for submissions with no confirmation page.
 - Added tests.
+
+## Google Sheet tracker
+
+To have the bot check and update your own tracker, follow [tracker](../tracker/). Do this before applying if other bots or people also apply for you.

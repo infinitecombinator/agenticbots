@@ -317,6 +317,14 @@ def build_prompt(job: dict, tailored_resume: str,
     from applypilot.config import load_blocked_sso
     blocked_sso = load_blocked_sso()
 
+    # A blank password means the user does not want accounts created
+    if personal.get("password"):
+        login_steps = f"""   5c. Regular login form (employer's own site)? Try sign in: {personal['email']} / {personal['password']}
+   5d. Sign in failed? Try sign up with same email and password."""
+    else:
+        login_steps = """   5c. Site requires a login or an account? Output RESULT:LOGIN_ISSUE. Never create an account.
+   5d. Site offers "apply without an account" or "continue as guest"? Use it."""
+
     # Dry-run: override submit instruction
     if dry_run:
         submit_instruction = "IMPORTANT: Do NOT click the final Submit/Apply button. Fill and verify every field, list each field and the value you entered, then output RESULT:DRY_RUN. This also applies to one-click or Easy Apply buttons that would submit immediately."
@@ -357,7 +365,8 @@ If something unexpected happens, try reasonable ways to continue the application
 - NEVER set up a freelancing profile (Mercor, Toptal, Upwork, Fiverr, Turing, etc.). These are contractor marketplaces, not job applications -> RESULT:FAILED:not_a_job_application
 - NEVER agree to hourly/contract rates, availability calendars, or "set your rate" flows. You are applying for FULL-TIME salaried positions only.
 - NEVER install browser extensions, download executables, or run assessment software.
-- NEVER enter payment info, bank details, or SSN/SIN.
+- NEVER enter payment info, bank details, SSN/SIN, or date of birth -> RESULT:FAILED:needs_human_answer if required.
+- NEVER accept an offer, sign a contract or arbitration agreement, or message anyone.
 - NEVER click "Allow" on any browser permission popup. Always deny/block.
 - If the site is NOT a job application form (it's a profile builder, skills marketplace, talent network signup, coding assessment platform) -> RESULT:FAILED:not_a_job_application
 
@@ -377,8 +386,7 @@ If something unexpected happens, try reasonable ways to continue the application
 5. Login wall?
    5a. FIRST: check the URL. If you landed on {', '.join(blocked_sso)}, or any SSO/OAuth page -> STOP. Output RESULT:FAILED:sso_required. Do NOT try to sign in to Google/Microsoft/SSO.
    5b. Check for popups. Run browser_tabs action "list". If a new tab/window appeared (login popup), switch to it with browser_tabs action "select". Check the URL there too -- if it's SSO -> RESULT:FAILED:sso_required.
-   5c. Regular login form (employer's own site)? Try sign in: {personal['email']} / {personal.get('password', '')}
-   5d. Sign in failed? Try sign up with same email and password.
+{login_steps}
    5e. Need email verification? If search_emails and read_email are available, use them only to find this site's code. Otherwise output RESULT:LOGIN_ISSUE.
    5f. After login, run browser_tabs action "list" again. Switch back to the application tab if needed.
    5g. All failed? Output RESULT:FAILED:login_issue. Do not loop.
@@ -393,7 +401,7 @@ If something unexpected happens, try reasonable ways to continue the application
 12. Output your result.
 
 == RESULT CODES (output EXACTLY one) ==
-RESULT:APPLIED -- submitted, and the site confirmed it
+RESULT:APPLIED -- submitted, and the site confirmed it. On the line before, write CONFIRMATION: followed by the exact confirmation text you saw
 RESULT:DRY_RUN -- dry run finished, nothing submitted
 RESULT:EXPIRED -- job closed or no longer accepting applications
 RESULT:CAPTCHA -- blocked by a CAPTCHA

@@ -152,7 +152,7 @@ def acquire_job(target_url: str | None = None, min_score: int = 7,
             bare = target_url.rstrip("/")
             row = conn.execute("""
                 SELECT url, title, site, company, application_url, tailored_resume_path,
-                       fit_score, location, full_description, cover_letter_path
+                       fit_score, location, salary, full_description, cover_letter_path
                 FROM jobs
                 WHERE (RTRIM(url, '/') = ? OR RTRIM(application_url, '/') = ?)
                   AND tailored_resume_path IS NOT NULL
@@ -175,7 +175,7 @@ def acquire_job(target_url: str | None = None, min_score: int = 7,
                 params.extend(blocked_patterns)
             row = conn.execute(f"""
                 SELECT url, title, site, company, application_url, tailored_resume_path,
-                       fit_score, location, full_description, cover_letter_path
+                       fit_score, location, salary, full_description, cover_letter_path
                 FROM jobs
                 WHERE tailored_resume_path IS NOT NULL
                   AND (apply_status IS NULL OR apply_status = 'failed' {status_clause})
@@ -315,7 +315,7 @@ def mark_job(url: str, status: str, reason: str | None = None) -> None:
         reason: Failure reason (only for status='failed').
     """
     conn = get_connection()
-    row = conn.execute("SELECT url, application_url, company, title FROM jobs WHERE url = ?", (url,)).fetchone()
+    row = conn.execute("SELECT url, application_url, company, title, location, salary, tailored_resume_path FROM jobs WHERE url = ?", (url,)).fetchone()
     job = dict(row) if row else {"url": url}
     if status == "applied":
         shared_log.finish(job)
@@ -416,6 +416,7 @@ def run_job(job: dict, port: int, worker_id: int = 0,
     watchdog = None
     timed_out = threading.Event()
     agent_pid = None
+    used_tools = False
 
     try:
         proc = subprocess.Popen(
@@ -464,6 +465,7 @@ def run_job(job: dict, port: int, worker_id: int = 0,
                                 text_parts.append(block["text"])
                                 lf.write(block["text"] + "\n")
                             elif bt == "tool_use":
+                                used_tools = True
                                 name = (
                                     block.get("name", "")
                                     .replace("mcp__playwright__", "")
@@ -526,6 +528,10 @@ def run_job(job: dict, port: int, worker_id: int = 0,
             prev_cost = ws.total_cost if ws else 0.0
             update_state(worker_id, total_cost=prev_cost + cost)
 
+        confirmation = re.findall(r"^CONFIRMATION:\s*(.+)$", output, re.MULTILINE)
+        if confirmation:
+            job["confirmation"] = confirmation[-1].strip()
+
         def _clean_reason(s: str) -> str:
             return re.sub(r'[*`"]+$', '', s).strip()
 
@@ -556,6 +562,11 @@ def run_job(job: dict, port: int, worker_id: int = 0,
                                  last_action=f"FAILED: {reason[:25]}")
                     return f"failed:{reason}", duration_ms
             return "failed:unknown", duration_ms
+
+        if not used_tools:
+            # Never touched the browser: usage limit, signed out, or offline
+            logger.error("Claude did not start: %s", output[-300:])
+            return AGENT_UNAVAILABLE, duration_ms
 
         add_event(f"[W{worker_id}] NO RESULT ({elapsed}s)")
         update_state(worker_id, status="failed", last_action=f"no result ({elapsed}s)")
@@ -611,6 +622,9 @@ def _is_permanent_failure(result: str) -> bool:
     )
 
 
+# Claude itself is not working, so trying more jobs is pointless
+AGENT_UNAVAILABLE = "agent_unavailable"
+
 # Outcomes where the agent stopped without saying whether it submitted
 UNSURE_RESULTS = {"skipped", "failed:timeout", "failed:no_result_line", "failed:unknown", "failed:agent_error"}
 
@@ -650,6 +664,14 @@ def worker_loop(worker_id: int = 0, limit: int = 1,
 
         update_state(worker_id, status="idle", job_title="", company="",
                      last_action="waiting for job", actions=0)
+
+        # Other bots write to the tracker too, so refresh before every job
+        problem = shared_log.sync()
+        if problem:
+            add_event(f"[W{worker_id}] Stopping: {problem[:70]}")
+            logger.error("Not applying, to avoid duplicates: %s", problem)
+            update_state(worker_id, status="failed", last_action="tracker unreachable")
+            break
 
         job = acquire_job(target_url=target_url, min_score=min_score,
                           worker_id=worker_id, dry_run=dry_run)
@@ -698,6 +720,11 @@ def worker_loop(worker_id: int = 0, limit: int = 1,
                 else:
                     shared_log.release(job)
 
+            if result == AGENT_UNAVAILABLE:
+                release_lock(job["url"])
+                add_event(f"[W{worker_id}] Claude is unavailable (usage limit, sign-in, or network). Stopping.")
+                update_state(worker_id, status="failed", last_action="Claude unavailable")
+                return applied, failed
             if result == "skipped" and not dry_run:
                 mark_result(job["url"], "failed", "skipped", permanent=True)
                 add_event(f"[W{worker_id}] Skipped: {job['title'][:30]}")
@@ -763,7 +790,7 @@ def worker_loop(worker_id: int = 0, limit: int = 1,
 def main(limit: int = 1, target_url: str | None = None,
          min_score: int = 7, headless: bool = False, model: str = "sonnet",
          dry_run: bool = False, continuous: bool = False,
-         poll_interval: int = 60, workers: int = 1) -> None:
+         poll_interval: int = 60, workers: int = 1) -> bool:
     """Launch the apply pipeline.
 
     Args:
@@ -776,6 +803,9 @@ def main(limit: int = 1, target_url: str | None = None,
         continuous: Run forever, polling for new jobs.
         poll_interval: Seconds between DB polls when queue is empty.
         workers: Number of parallel workers (default 1).
+
+    Returns:
+        False if the user stopped the run with Ctrl+C, else True.
     """
     global POLL_INTERVAL
     POLL_INTERVAL = poll_interval
@@ -823,7 +853,7 @@ def main(limit: int = 1, target_url: str | None = None,
             kill_all_chrome()
             raise KeyboardInterrupt
 
-    signal.signal(signal.SIGINT, _sigint_handler)
+    previous_handler = signal.signal(signal.SIGINT, _sigint_handler)
 
     try:
         with Live(render_full(), console=console, refresh_per_second=2) as live:
@@ -897,9 +927,11 @@ def main(limit: int = 1, target_url: str | None = None,
             f"(${totals['cost']:.3f})[/bold]"
         )
         console.print(f"Logs: {config.LOG_DIR}")
+        return not _stop_event.is_set()
 
     except KeyboardInterrupt:
-        pass
+        return False
     finally:
+        signal.signal(signal.SIGINT, previous_handler)
         _stop_event.set()
         kill_all_chrome()

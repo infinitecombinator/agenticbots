@@ -16,20 +16,25 @@ application. The database is ~/.agenticbots/joblog.db (override: JOBLOG_PATH).
   joblog.py check URL         is this job already taken?
   joblog.py add URL --company C --title T    record one you applied to yourself
   joblog.py remove ID         forget a record so it can be tried again
+  joblog.py connect           connect a Google Sheet tracker (see tracker/README.md)
+  joblog.py sync              send and fetch tracker rows now
 
 URL identity rules adapted from LuizFelipeBarbosa/job-application-skill (MIT).
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import os
 import re
 import sqlite3
 import sys
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.request import Request, urlopen
 
 TRACKING_KEYS = {"ref", "source", "sourceid", "gh_src", "lever-source", "src", "trk", "trackingtag"}
 COMPANY_SUFFIXES = {"inc", "llc", "ltd", "limited", "corp", "corporation", "co", "company", "plc", "gmbh"}
@@ -44,6 +49,9 @@ CREATE TABLE IF NOT EXISTS keys (
     job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
     key TEXT NOT NULL, PRIMARY KEY (job_id, key));
 CREATE INDEX IF NOT EXISTS keys_key ON keys(key);
+CREATE TABLE IF NOT EXISTS outbox (
+    job_id INTEGER PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
+    payload TEXT NOT NULL, sent INTEGER NOT NULL DEFAULT 0);
 """
 
 
@@ -155,7 +163,7 @@ def _transaction():
     try:
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON")
-        if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'keys_key'").fetchone():
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'outbox'").fetchone():
             conn.executescript(SCHEMA)
         # Takes the write lock now, so check-then-insert cannot interleave
         conn.execute("BEGIN IMMEDIATE")
@@ -219,12 +227,17 @@ def claim(bot: str, ref: str, urls, company="", title="") -> dict | None:
         return None
 
 
-def finish(bot: str, ref: str, urls, company="", title="", status="applied") -> None:
-    """Record the outcome: 'applied', or 'unsure' if it may have been submitted."""
+def finish(bot: str, ref: str, urls, company="", title="", status="applied", details=None) -> None:
+    """Record the outcome: 'applied', or 'unsure' if it may have been submitted.
+
+    `details` (location, salary, resume, confirmation) is only used by the tracker.
+    """
     if status not in ("applied", "unsure"):
         raise ValueError(f"invalid status: {status}")
     with _transaction() as conn:
         _save(conn, bot, ref, urls, company, title, status)
+        if status == "applied" and tracker_config():
+            _queue(conn, bot, ref, urls, company, title, details or {})
 
 
 def release(bot: str, ref: str) -> None:
@@ -235,6 +248,103 @@ def release(bot: str, ref: str) -> None:
 
 def describe(row: dict) -> str:
     return f"{row['status']} by {row['bot']} (shared log #{row['id']}: {row['company'] or '?'} - {row['title'] or '?'})"
+
+
+# ---------------------------------------------------------------- Google Sheet tracker
+
+TRACKER = "tracker"  # the bot name used for rows imported from the sheet
+REAPPLY_AFTER = timedelta(days=730)
+
+
+class TrackerError(RuntimeError):
+    pass
+
+
+def _config_path() -> Path:
+    return db_path().parent / "tracker.json"
+
+
+def tracker_config() -> dict | None:
+    path = _config_path()
+    return json.loads(path.read_text()) if path.exists() else None
+
+
+def _call(config: dict, action: str, **data) -> dict:
+    body = json.dumps({"token": config["token"], "action": action, **data}).encode()
+    try:
+        with urlopen(Request(config["url"], body, {"Content-Type": "application/json"}), timeout=60) as reply:
+            result = json.loads(reply.read())
+    except (OSError, ValueError) as e:
+        raise TrackerError(f"cannot reach the Google Sheet tracker: {e}") from e
+    if not result.get("ok"):
+        raise TrackerError(f"the Google Sheet tracker refused: {result.get('error')}")
+    return result
+
+
+def _queue(conn, bot, ref, urls, company, title, details) -> None:
+    job_id = conn.execute("SELECT id FROM jobs WHERE bot = ? AND ref = ?", (bot, ref)).fetchone()[0]
+    links = " ".join(dict.fromkeys(u for u in urls if u))
+    payload = {
+        "id": hashlib.sha256(f"{bot}\n{ref}".encode()).hexdigest()[:12],
+        "applied_at": _now(), "company": company or "(see link)", "title": title or "(see link)",
+        "location": details.get("location") or "", "salary": details.get("salary") or "",
+        "resume": details.get("resume") or "",
+        "notes": f"Confirmation: {(details.get('confirmation') or 'seen by bot, text not recorded')[:300]}. {links}, by {bot}.",
+    }
+    conn.execute("INSERT OR IGNORE INTO outbox (job_id, payload) VALUES (?, ?)", (job_id, json.dumps(payload)))
+
+
+def _too_old(date: str) -> bool:
+    try:
+        return datetime.now() - datetime.strptime(date, "%m/%d/%Y") > REAPPLY_AFTER
+    except ValueError:
+        return False
+
+
+def push() -> int:
+    """Send finished applications to the sheet. Unsent rows stay queued."""
+    config = tracker_config()
+    if not config:
+        return 0
+    with _transaction() as conn:
+        rows = conn.execute("SELECT job_id, payload FROM outbox WHERE sent = 0 ORDER BY job_id").fetchall()
+    for row in rows:
+        _call(config, "add", job=json.loads(row["payload"]))
+        with _transaction() as conn:
+            conn.execute("UPDATE outbox SET sent = 1 WHERE job_id = ?", (row["job_id"],))
+    return len(rows)
+
+
+def pull() -> int:
+    """Replace the imported history with what the sheet says now."""
+    config = tracker_config()
+    if not config:
+        return 0
+    rows = [r for r in _call(config, "list")["rows"] if not _too_old(r["date"])]
+    with _transaction() as conn:
+        conn.execute("DELETE FROM jobs WHERE bot = ?", (TRACKER,))
+        for n, r in enumerate(rows):
+            urls = [u.rstrip(".,;)'\"") for u in re.findall(r"https?://[^\s<>]+", " ".join((r["company"], r["title"], r["notes"])))]
+            _save(conn, TRACKER, str(n), urls, r["company"], r["title"], "applied")
+    return len(rows)
+
+
+def sync() -> None:
+    """Send, then fetch. Raises TrackerError if a connected sheet is unreachable."""
+    push()
+    pull()
+
+
+def connect(url: str, token: str) -> int:
+    if not url.startswith("https://script.google.com/"):
+        raise TrackerError("the URL should start with https://script.google.com/")
+    config = {"url": url, "token": token}
+    _call(config, "list")
+    path = _config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.touch(mode=0o600)
+    path.write_text(json.dumps(config))
+    return pull()
 
 
 # ---------------------------------------------------------------- command line
@@ -249,15 +359,18 @@ def main(argv=None) -> int:
         s.add_argument("url")
         s.add_argument("--company", default="")
         s.add_argument("--title", default="")
+    sub.add_parser("connect")
+    sub.add_parser("sync")
     sub.add_parser("remove").add_argument("id", type=int)
     args = p.parse_args(argv)
 
     if args.cmd == "list":
         with _transaction() as conn:
-            rows = [dict(r) for r in conn.execute("SELECT * FROM jobs ORDER BY id")]
+            rows = [dict(r) for r in conn.execute("SELECT * FROM jobs WHERE bot != ? ORDER BY id", (TRACKER,))]
+            imported = conn.execute("SELECT COUNT(*) FROM jobs WHERE bot = ?", (TRACKER,)).fetchone()[0]
         for r in rows:
             print(f"#{r['id']:<4} {r['status']:<12} {r['updated'][:10]}  {r['bot']:<22} {r['company'] or '?'} - {r['title'] or '?'}  {r['url']}")
-        print(f"({len(rows)} jobs)")
+        print(f"({len(rows)} jobs, plus {imported} from the tracker)")
     elif args.cmd == "check":
         row = find([args.url], args.company, args.title)
         print(describe(row) if row else "new")
@@ -268,6 +381,17 @@ def main(argv=None) -> int:
             return 1
         finish("you", args.url, [args.url], args.company, args.title)
         print("recorded as applied")
+        push()
+    elif args.cmd == "connect":
+        import getpass
+        url = input("Web app URL: ").strip()
+        print(f"Connected. {connect(url, getpass.getpass('Token (hidden): ').strip())} past applications imported.")
+    elif args.cmd == "sync":
+        if not tracker_config():
+            print("no tracker connected")
+            return 1
+        sync()
+        print("synced")
     else:
         with _transaction() as conn:
             gone = conn.execute("DELETE FROM jobs WHERE id = ?", (args.id,)).rowcount
@@ -277,4 +401,7 @@ def main(argv=None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except TrackerError as error:
+        sys.exit(f"error: {error}")

@@ -66,6 +66,10 @@ BOT = "job-application-skill"
 
 def reserve(app: dict) -> None:
     """Reserve a job in the shared log, or exit if any bot already has it."""
+    try:
+        joblog.sync()
+    except joblog.TrackerError as e:
+        sys.exit(f"error: do not apply: {e}")
     row = joblog.claim(BOT, app["id"], app["urls"], app["company"], app["title"])
     if row:
         sys.exit(f"error: do not apply: {joblog.describe(row)}")
@@ -74,7 +78,13 @@ def reserve(app: dict) -> None:
 def share_outcome(app: dict) -> None:
     if app["status"] in ("applied", "unconfirmed"):
         joblog.finish(BOT, app["id"], app["urls"], app["company"], app["title"],
-                      status="applied" if app["status"] == "applied" else "unsure")
+                      status="applied" if app["status"] == "applied" else "unsure",
+                      details={"location": app["location"], "confirmation": app["confirmation"],
+                               "resume": Path(app["resume"]).name if app["resume"] else ""})
+        try:
+            joblog.push()
+        except joblog.TrackerError as e:
+            print(f"warning: tracker not updated yet, will retry: {e}", file=sys.stderr)
     elif app["status"] != "in_progress":
         joblog.release(BOT, app["id"])
 

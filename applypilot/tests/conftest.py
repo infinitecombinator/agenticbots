@@ -9,6 +9,8 @@ def app(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "APP_DIR", tmp_path)
     monkeypatch.setattr(config, "APPLY_WORKER_DIR", tmp_path / "apply-workers")
     monkeypatch.setattr(config, "CHROME_WORKER_DIR", tmp_path / "chrome-workers")
+    monkeypatch.setattr(config, "TAILORED_DIR", tmp_path / "tailored_resumes")
+    monkeypatch.setattr(config, "COVER_LETTER_DIR", tmp_path / "cover_letters")
     monkeypatch.setattr(config, "LOG_DIR", tmp_path / "logs")
     monkeypatch.setattr(config, "load_search_config", lambda: {})
     monkeypatch.setenv("JOBLOG_PATH", str(tmp_path / "joblog.db"))

@@ -199,3 +199,26 @@ def test_mark_applied_reaches_the_shared_log(add_job):
     add_job("https://x.com/1")
     launcher.mark_job("https://x.com/1", "applied")
     assert shared_log._joblog().find([], "Acme", "Analyst")["status"] == "applied"
+
+
+def test_stops_when_the_tracker_is_unreachable(add_job, conn, app, results):
+    (app / "tracker.json").write_text('{"url": "http://127.0.0.1:9/", "token": "t"}')
+    add_job("https://x.com/1")
+    seen = results("applied")
+    assert launcher.worker_loop(limit=1) == (0, 0)
+    assert seen == [] and status(conn, "https://x.com/1") is None
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="uses a shebang script")
+def test_confirmation_text_is_kept(add_job, app, profile, no_chrome, monkeypatch):
+    fake_claude(app, monkeypatch, "print('CONFIRMATION: Thanks for applying'); print('RESULT:APPLIED')")
+    job = add_job("https://x.com/1")
+    assert launcher.run_job(job, port=1)[0] == "applied"
+    assert job["confirmation"] == "Thanks for applying"
+
+
+def test_no_password_means_no_accounts(add_job, app, profile):
+    job = add_job("https://x.com/1")
+    assert "Never create an account" in prompt.build_prompt(job, "R")
+    profile["personal"]["password"] = "pw"
+    assert "Never create an account" not in prompt.build_prompt(job, "R")

@@ -255,6 +255,31 @@ def apply(
 
 
 @app.command()
+def autopilot(
+    daily_limit: int = typer.Option(20, "--daily-limit", min=1, help="Most applications to submit per day."),
+    every: float = typer.Option(6, "--every", min=0.5, help="Hours between rounds."),
+    min_score: int = typer.Option(7, "--min-score", help="Minimum fit score."),
+    model: str = typer.Option("haiku", "--model", "-m", help="Claude model name."),
+    headless: bool = typer.Option(False, "--headless", help="Run the browser without a window."),
+) -> None:
+    """Keep finding and applying to jobs, without asking, until Ctrl+C."""
+    _bootstrap()
+
+    from applypilot.config import PROFILE_PATH, RESUME_PATH, SEARCH_CONFIG_PATH, check_tier
+
+    check_tier(3, "autopilot")
+    # Without searches.yaml the example is used, which would apply to the wrong jobs
+    missing = [p.name for p in (PROFILE_PATH, RESUME_PATH, SEARCH_CONFIG_PATH) if not p.exists()]
+    if missing:
+        console.print(f"[red]Missing: {', '.join(missing)}.[/red] Run [bold]applypilot init[/bold] first.")
+        raise typer.Exit(code=1)
+
+    from applypilot import autopilot as pilot
+
+    pilot.run(daily_limit, every, min_score=min_score, model=model, headless=headless)
+
+
+@app.command()
 def status() -> None:
     """Show pipeline statistics from the database."""
     _bootstrap()

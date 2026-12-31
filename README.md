@@ -7,6 +7,7 @@ One folder per project.
 | [applypilot](applypilot/) | Finds jobs, tailors a resume for each, and fills in applications. Start with [SETUP.md](applypilot/SETUP.md). | AGPL-3.0, modified from [Pickle-Pixel/ApplyPilot](https://github.com/Pickle-Pixel/ApplyPilot) |
 | [job-application-skill](job-application-skill/) | A Claude Code skill that applies to jobs in your own signed-in Chrome, built around Handshake. Start with [SETUP.md](job-application-skill/SETUP.md). | MIT, modified from [LuizFelipeBarbosa/job-application-skill](https://github.com/LuizFelipeBarbosa/job-application-skill) |
 | [joblog](joblog/) | The application log both bots share. | MIT, partly adapted from job-application-skill |
+| [tracker](tracker/) | Connects both bots to a Google Sheet application tracker. | MIT |
 
 ## Which job bot to use
 
