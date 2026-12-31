@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from applypilot import config
+from applypilot import config, shared_log
 from applypilot.apply import chrome, launcher, prompt
 
 
@@ -124,3 +124,78 @@ def test_prompt_makes_no_claims_the_profile_does_not(add_job, app, profile):
 def test_dry_run_prompt_forbids_submitting(add_job, app, profile):
     text = prompt.build_prompt(add_job("https://x.com/1"), "R", dry_run=True)
     assert "Do NOT click the final Submit" in text and "RESULT:DRY_RUN" in text
+
+
+@pytest.fixture
+def results(no_chrome, monkeypatch):
+    """Make run_job return the given results in order; records the jobs it saw."""
+    seen = []
+
+    def _set(*outcomes):
+        queue = list(outcomes)
+
+        def fake_run(job, **kwargs):
+            seen.append(job["url"])
+            outcome = queue.pop(0)
+            if isinstance(outcome, BaseException):
+                raise outcome
+            return outcome, 1
+        monkeypatch.setattr(launcher, "run_job", fake_run)
+        return seen
+    return _set
+
+
+def test_job_applied_to_by_another_bot_is_skipped(add_job, conn, results):
+    shared_log._joblog().finish("other-bot", "x", ["https://boards.greenhouse.io/acme/jobs/1"], "Acme, Inc.", "Analyst")
+    add_job("https://indeed.com/viewjob?jk=1", score=9)
+    add_job("https://x.com/2", title="Other role")
+    seen = results("applied")
+    assert launcher.worker_loop(limit=1) == (1, 0)
+    assert seen == ["https://x.com/2"]
+    assert status(conn, "https://indeed.com/viewjob?jk=1") == "duplicate"
+
+
+def test_url_mode_stops_on_a_duplicate(add_job, results):
+    job = add_job("https://x.com/1")
+    shared_log._joblog().finish("other-bot", "x", [job["url"]])
+    assert launcher.worker_loop(limit=1, target_url=job["url"]) == (0, 0)
+
+
+def test_same_job_on_two_boards_is_applied_to_once(add_job, results):
+    add_job("https://indeed.com/viewjob?jk=1")
+    add_job("https://linkedin.com/jobs/view/2")
+    seen = results("applied", "applied")
+    assert launcher.worker_loop(limit=5) == (1, 0)
+    assert len(seen) == 1
+
+
+@pytest.mark.parametrize("outcome", ["skipped", "failed:timeout", "failed:no_result_line"])
+def test_possible_submission_is_never_retried(add_job, results, outcome):
+    job = add_job("https://x.com/1")
+    seen = results(outcome, "applied")
+    launcher.worker_loop(limit=5)
+    launcher.reset_failed()
+    launcher.worker_loop(limit=5)
+    assert seen == [job["url"]]
+    assert "unsure" in shared_log.blocked_by(job)
+
+
+@pytest.mark.parametrize("outcome", ["failed:page_error", ValueError("Resume PDF not found")])
+def test_clear_failure_frees_the_job_for_other_bots(add_job, results, outcome):
+    job = add_job("https://x.com/1")
+    results(outcome)
+    launcher.worker_loop(limit=1)
+    assert shared_log._joblog().find([job["url"]]) is None
+
+
+def test_dry_run_does_not_reserve(add_job, results):
+    job = add_job("https://x.com/1")
+    results("dry_run")
+    launcher.worker_loop(limit=1, dry_run=True)
+    assert shared_log._joblog().find([job["url"]]) is None
+
+
+def test_mark_applied_reaches_the_shared_log(add_job):
+    add_job("https://x.com/1")
+    launcher.mark_job("https://x.com/1", "applied")
+    assert shared_log._joblog().find([], "Acme", "Analyst")["status"] == "applied"

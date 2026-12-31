@@ -3,7 +3,7 @@ name: applypilot
 on:
   workflow_dispatch:
   push:
-    paths: ["applypilot/**", ".github/workflows/applypilot.yml"]
+    paths: ["applypilot/**", "joblog/**", ".github/workflows/applypilot.yml"]
 
 permissions:
   contents: read

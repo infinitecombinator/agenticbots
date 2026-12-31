@@ -38,16 +38,16 @@ Paths below are relative to the repo root (the directory containing `private/` a
 Read `references/handshake.md` for Handshake; for a named site or exact URL, use its own search and apply flow with the same steps.
 
 1. **Find** a posting matching the criteria. Sort newest first. Open the detail page and read employer, title, location, deadline, requirements, and eligibility language.
-2. **Dedupe:** `jobs.py check --url <posting url> --company "<c>" --title "<t>"`. Anything other than `new` → move on.
+2. **Dedupe:** `jobs.py check --url <posting url> --company "<c>" --title "<t>"`. Anything other than `new` → move on. This also covers jobs taken by the other bots in this repository (`taken_*`).
 3. **Fit gate.** Skip on a hard conflict only: work authorization or citizenship the profile cannot meet, degree or graduation window, earliest start date, mandatory experience the resume clearly lacks, or an excluded role family. Log it: `jobs.py add ... --status skipped --reason "<one line>"`. Soft mismatches (preferred location, unlisted pay, nice-to-have skills) are not skips.
-4. **Open the record:** save the posting text to a temp file, then `jobs.py add --company --title --url --site --location --posting-file <tmp>`. Note the returned `id` and `folder`.
+4. **Open the record:** save the posting text to a temp file, then `jobs.py add --company --title --url --site --location --posting-file <tmp>`. This reserves the job in the shared log. If it fails with `do not apply`, move on. Note the returned `id` and `folder`.
 5. **Documents.** Follow `references/cover-letter.md`: one writer subagent per job produces `<folder>/resume.md` + `resume.pdf` (always) and `cover_letter.md` + `cover_letter.pdf` (whenever the form has a cover-letter field, required or optional). Wait for its two PDF paths before filling the form.
-6. **Apply.** Click the job's Apply control. If it leads to an external ATS, verify it is the same employer and position, then `jobs.py update --id <id> --add-url <ats url>` and `check` that URL too. Create or sign in to an account only when the form requires one, per `references/accounts.md`.
+6. **Apply.** Click the job's Apply control. If it leads to an external ATS, verify it is the same employer and position, then `jobs.py update --id <id> --add-url <ats url>` which also checks that URL against the shared log. If it fails with `do not apply`, mark the job `skipped` and move on. Create or sign in to an account only when the form requires one, per `references/accounts.md`.
 7. **Fill** every field from the profile and resume. Write narrative answers ("Why us?", "Describe a project…") in the cover-letter voice, grounded in the posting; copy each Q&A into `<folder>/answers.md`. Upload `resume.pdf` from the job folder (never the base resume), the cover letter when there is a field, and the transcript or writing sample only when a field asks for them.
-8. **Submit** once, then confirm a success page, confirmation number, or "application submitted" state. Record: `jobs.py update --id <id> --status applied --confirmation "<what you saw>" --resume <folder>/resume.pdf --cover-letter <folder>/cover_letter.pdf`. A clicked button without a visible confirmation is not applied.
+8. **Submit** once, then confirm a success page, confirmation number, or "application submitted" state. Record: `jobs.py update --id <id> --status applied --confirmation "<what you saw>" --resume <folder>/resume.pdf --cover-letter <folder>/cover_letter.pdf`. If you clicked submit but saw no confirmation, use `--status unconfirmed` and never resubmit it.
 9. **Clean up:** close every tab opened for this job. Reuse the search tab.
 
-Use `blocked`, `skipped`, or `needs_input` with a `--reason` for any job you leave. Do not retry a failed submission more than once.
+Use `blocked`, `skipped`, or `needs_input` with a `--reason` for any job you leave. Retry at most once, and only if the page shows the submission was rejected (for example, validation errors).
 
 ## Reporting
 

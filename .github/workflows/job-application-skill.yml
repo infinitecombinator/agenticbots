@@ -3,7 +3,7 @@ name: job-application-skill
 on:
   workflow_dispatch:
   push:
-    paths: ["job-application-skill/**", ".github/workflows/job-application-skill.yml"]
+    paths: ["job-application-skill/**", "joblog/**", ".github/workflows/job-application-skill.yml"]
 
 permissions:
   contents: read

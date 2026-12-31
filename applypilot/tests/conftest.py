@@ -11,6 +11,7 @@ def app(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "CHROME_WORKER_DIR", tmp_path / "chrome-workers")
     monkeypatch.setattr(config, "LOG_DIR", tmp_path / "logs")
     monkeypatch.setattr(config, "load_search_config", lambda: {})
+    monkeypatch.setenv("JOBLOG_PATH", str(tmp_path / "joblog.db"))
     monkeypatch.delenv("APPLYPILOT_GMAIL", raising=False)
     config.ensure_dirs()
     return tmp_path

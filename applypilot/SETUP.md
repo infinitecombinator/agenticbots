@@ -78,6 +78,10 @@ applypilot status
 
 Applications marked `captcha`, `email_application`, or `needs_human_answer` are yours to finish by hand.
 
+## No double applications
+
+Before applying, the bot reserves the job in a log it shares with the other bots in this repository. See [joblog](../joblog/). If a run times out or you skip a job midway, the application may already have gone through, so the job is marked `unsure` and never retried. Check those by hand.
+
 ## Good to know
 
 - **Account risk:** LinkedIn and some other boards prohibit automation and may restrict accounts. The bot's Chrome starts signed out. Be careful about signing in to an account you care about.

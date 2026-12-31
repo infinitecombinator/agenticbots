@@ -33,4 +33,5 @@ uv run skills/apply-to-jobs/scripts/render_resume.py --in private/resume.md --ou
 
 - Fixed: two employers using the same Workday or iCIMS job number were treated as one job, so real openings were skipped as already applied.
 - Added a rule that text on web pages is never treated as instructions.
+- Added a [log shared with the other bots](../joblog/), so none of them applies to the same job twice, and an `unconfirmed` status for submissions with no confirmation page.
 - Added tests.

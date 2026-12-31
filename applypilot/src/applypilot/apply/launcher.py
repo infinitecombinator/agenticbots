@@ -23,7 +23,7 @@ from pathlib import Path
 from rich.console import Console
 from rich.live import Live
 
-from applypilot import config
+from applypilot import config, shared_log
 from applypilot.database import get_connection
 from applypilot.apply import prompt as prompt_mod
 from applypilot.apply.chrome import (
@@ -315,6 +315,12 @@ def mark_job(url: str, status: str, reason: str | None = None) -> None:
         reason: Failure reason (only for status='failed').
     """
     conn = get_connection()
+    row = conn.execute("SELECT url, application_url, company, title FROM jobs WHERE url = ?", (url,)).fetchone()
+    job = dict(row) if row else {"url": url}
+    if status == "applied":
+        shared_log.finish(job)
+    else:
+        shared_log.release(job)
     now = datetime.now(timezone.utc).isoformat()
     if status == "applied":
         conn.execute("""
@@ -409,6 +415,7 @@ def run_job(job: dict, port: int, worker_id: int = 0,
     proc = None
     watchdog = None
     timed_out = threading.Event()
+    agent_pid = None
 
     try:
         proc = subprocess.Popen(
@@ -564,6 +571,9 @@ def run_job(job: dict, port: int, worker_id: int = 0,
         duration_ms = int((time.time() - start) * 1000)
         add_event(f"[W{worker_id}] ERROR: {str(e)[:40]}")
         update_state(worker_id, status="failed", last_action=f"ERROR: {str(e)[:25]}")
+        if agent_pid is not None:
+            logger.exception("Agent error on %s", job["url"])
+            return "failed:agent_error", duration_ms
         return f"failed:{str(e)[:100]}", duration_ms
     finally:
         if watchdog is not None:
@@ -599,6 +609,10 @@ def _is_permanent_failure(result: str) -> bool:
         or reason in PERMANENT_FAILURES
         or any(reason.startswith(p) for p in PERMANENT_PREFIXES)
     )
+
+
+# Outcomes where the agent stopped without saying whether it submitted
+UNSURE_RESULTS = {"skipped", "failed:timeout", "failed:no_result_line", "failed:unknown", "failed:agent_error"}
 
 
 # ---------------------------------------------------------------------------
@@ -656,15 +670,39 @@ def worker_loop(worker_id: int = 0, limit: int = 1,
 
         empty_polls = 0
 
+        blocked = shared_log.blocked_by(job, reserve=not dry_run)
+        if blocked:
+            mark_result(job["url"], "duplicate", blocked, permanent=True)
+            add_event(f"[W{worker_id}] Already {blocked[:60]}")
+            if target_url:
+                break
+            continue
+
         chrome_proc = None
+        agent_started = False
+        result = None
         try:
             add_event(f"[W{worker_id}] Launching Chrome...")
             chrome_proc = launch_chrome(worker_id, port=port, headless=headless)
 
+            agent_started = True
             result, duration_ms = run_job(job, port=port, worker_id=worker_id,
                                             model=model, dry_run=dry_run)
 
-            if result == "skipped":
+            # Shared log first: if anything below fails, the job stays blocked
+            if not dry_run:
+                if result == "applied":
+                    shared_log.finish(job)
+                elif result in UNSURE_RESULTS:
+                    shared_log.finish(job, "unsure")
+                else:
+                    shared_log.release(job)
+
+            if result == "skipped" and not dry_run:
+                mark_result(job["url"], "failed", "skipped", permanent=True)
+                add_event(f"[W{worker_id}] Skipped: {job['title'][:30]}")
+                continue
+            elif result == "skipped":
                 release_lock(job["url"])
                 add_event(f"[W{worker_id}] Skipped: {job['title'][:30]}")
                 continue
@@ -679,13 +717,18 @@ def worker_loop(worker_id: int = 0, limit: int = 1,
             else:
                 reason = result.split(":", 1)[-1] if ":" in result else result
                 mark_result(job["url"], "failed", reason,
-                            permanent=_is_permanent_failure(result),
+                            permanent=_is_permanent_failure(result) or result in UNSURE_RESULTS,
                             duration_ms=duration_ms)
                 failed += 1
                 update_state(worker_id, jobs_failed=failed,
                              jobs_done=applied + failed)
 
         except KeyboardInterrupt:
+            if not dry_run and result is None:
+                if agent_started:
+                    shared_log.finish(job, "unsure")
+                else:
+                    shared_log.release(job)
             release_lock(job["url"])
             if _stop_event.is_set():
                 break
@@ -694,6 +737,10 @@ def worker_loop(worker_id: int = 0, limit: int = 1,
         except Exception as e:
             logger.exception("Worker %d launcher error", worker_id)
             add_event(f"[W{worker_id}] Launcher error: {str(e)[:40]}")
+            # run_job only raises before the agent starts, so nothing was sent.
+            # If it returned, the outcome is already in the shared log.
+            if not dry_run and result is None:
+                shared_log.release(job)
             release_lock(job["url"])
             failed += 1
             update_state(worker_id, jobs_failed=failed)
@@ -733,6 +780,7 @@ def main(limit: int = 1, target_url: str | None = None,
     global POLL_INTERVAL
     POLL_INTERVAL = poll_interval
     _stop_event.clear()
+    shared_log.check_available()
 
     config.ensure_dirs()
     console = Console()

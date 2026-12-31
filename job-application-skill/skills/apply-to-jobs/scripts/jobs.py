@@ -20,16 +20,15 @@ under <repo>/private/applications/<id>/. Single writer: the coordinating agent.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import parse_qsl, urlsplit, urlunsplit, urlencode
 
-STATUSES = ("in_progress", "applied", "skipped", "blocked", "needs_input", "abandoned")
-TRACKING_KEYS = {"ref", "source", "sourceid", "gh_src", "lever-source", "src", "trk", "trackingtag"}
+STATUSES = ("in_progress", "applied", "unconfirmed", "skipped", "blocked", "needs_input", "abandoned")
 
 
 def repo_root() -> Path:
@@ -47,83 +46,37 @@ def slug(text: str, limit: int = 40) -> str:
     return re.sub(r"[^a-z0-9]+", "-", (text or "").lower()).strip("-")[:limit].strip("-") or "x"
 
 
-def norm_text(text: str) -> str:
-    return re.sub(r"[^a-z0-9]+", " ", (text or "").lower()).strip()
+# ---------------------------------------------------------------- shared log
+
+def load_joblog():
+    path = Path(__file__).resolve().parents[4] / "joblog" / "joblog.py"
+    if not path.exists():
+        # Never carry on without it: that would allow double applications
+        sys.exit(f"error: shared application log not found at {path}; use a full copy of the agenticbots repository")
+    spec = importlib.util.spec_from_file_location("agenticbots_joblog", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
-# ---------------------------------------------------------------- identity
-
-def split_url(url: str):
-    parts = urlsplit((url or "").strip())
-    if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
-        return None
-    host = parts.hostname.lower()
-    if host.startswith("www."):
-        host = host[4:]
-    path = parts.path.rstrip("/") or "/"
-    query = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True)
-             if k.lower() not in TRACKING_KEYS and not k.lower().startswith("utm_")]
-    return host, path, query
+joblog = load_joblog()
+job_key, norm_text, provider, split_url = joblog.job_key, joblog.norm_text, joblog.provider, joblog.split_url
+BOT = "job-application-skill"
 
 
-def provider(host: str) -> str:
-    if host == "app.joinhandshake.com":
-        return "handshake"
-    if "greenhouse.io" in host:
-        return "greenhouse"
-    if host == "jobs.lever.co":
-        return "lever"
-    if host == "jobs.ashbyhq.com":
-        return "ashby"
-    if "myworkdayjobs.com" in host or "myworkdaysite.com" in host:
-        return "workday"
-    if "smartrecruiters.com" in host:
-        return "smartrecruiters"
-    if "icims.com" in host:
-        return "icims"
-    return host
+def reserve(app: dict) -> None:
+    """Reserve a job in the shared log, or exit if any bot already has it."""
+    row = joblog.claim(BOT, app["id"], app["urls"], app["company"], app["title"])
+    if row:
+        sys.exit(f"error: do not apply: {joblog.describe(row)}")
 
 
-def job_key(url: str) -> str:
-    """Stable identity for a posting URL: 'provider:id' when a job id is recognizable,
-    otherwise the canonical URL (host + path + non-tracking query)."""
-    parts = split_url(url)
-    if not parts:
-        return ""
-    host, path, query = parts
-    prov = provider(host)
-    segs = [s for s in path.split("/") if s]
-    q = dict(query)
-    jid = ""
-    if prov == "handshake":
-        m = re.fullmatch(r"/(?:job-search|jobs|public/jobs)/(\d+)(?:/.*)?", path)
-        jid = m.group(1) if m else ""
-    elif prov == "greenhouse":
-        m = re.search(r"/(?:jobs|job_app)/(\d+)(?:/|$)", path)
-        jid = m.group(1) if m else (q.get("gh_jid") or q.get("token") or "")
-    elif prov in ("lever", "ashby") and len(segs) >= 2:
-        jid = segs[1]
-    elif prov == "workday":
-        for seg in reversed(segs):
-            if seg.lower() not in ("job", "apply", "login") and "_" in seg:
-                jid = seg.rsplit("_", 1)[-1]
-                break
-    elif prov == "smartrecruiters" and len(segs) >= 2:
-        m = re.match(r"(\d+)", segs[1])
-        jid = m.group(1) if m else ""
-    elif prov == "icims":
-        m = re.search(r"/jobs/(\d+)/", path + "/")
-        jid = m.group(1) if m else ""
-    if jid:
-        # Workday and iCIMS number jobs per employer, so the employer's host is
-        # part of the identity. Elsewhere the id is unique across the provider.
-        scope = f"{prov}:{host}" if prov in ("workday", "icims") else prov
-        return f"{scope}:{jid.lower()}"
-    if prov == "ashby" and path.endswith("/application"):
-        path = path[: -len("/application")]
-    if prov == "lever" and path.endswith("/apply"):
-        path = path[: -len("/apply")]
-    return urlunsplit(("https", host, path, urlencode(sorted(query)), ""))
+def share_outcome(app: dict) -> None:
+    if app["status"] in ("applied", "unconfirmed"):
+        joblog.finish(BOT, app["id"], app["urls"], app["company"], app["title"],
+                      status="applied" if app["status"] == "applied" else "unsure")
+    elif app["status"] != "in_progress":
+        joblog.release(BOT, app["id"])
 
 
 # ---------------------------------------------------------------- storage
@@ -207,6 +160,10 @@ def cmd_run(log: Log, a) -> None:
 def cmd_check(log: Log, a) -> None:
     app, how = log.find(a.url, a.company or "", a.title or "")
     if not app:
+        other = joblog.find([a.url], a.company or "", a.title or "")
+        if other:
+            out({"status": f"taken_{other['status']}", "matched_on": "shared log", "detail": joblog.describe(other)})
+            return
         out({"status": "new", "key": job_key(a.url)})
         return
     out({"status": app["status"], "id": app["id"], "matched_on": how, "company": app["company"],
@@ -235,6 +192,10 @@ def cmd_add(log: Log, a) -> None:
         "created": now(), "updated": now(),
         "history": [{"status": a.status, "at": now(), "note": a.note or a.reason or ""}],
     }
+    if a.status == "in_progress":
+        reserve(rec)
+    else:
+        share_outcome(rec)
     if a.status == "in_progress" or a.posting_file:
         folder.mkdir(parents=True, exist_ok=True)
         if a.posting_file:
@@ -265,6 +226,10 @@ def cmd_update(log: Log, a) -> None:
         app["history"].append({"status": app["status"], "at": now(), "note": a.note})
     app["updated"] = now()
     log.save()
+    if app["status"] == "in_progress" and (a.status or a.add_url):
+        reserve(app)
+    else:
+        share_outcome(app)
     out({"id": app["id"], "status": app["status"], "keys": app["keys"]})
 
 
@@ -307,9 +272,10 @@ def cmd_report(log: Log, a) -> None:
     apps = [x for x in log.apps if x.get("run") == run["id"]]
     s = summary(log, run["id"])
     print(f"## Run {run['id']} — {run['objective']}\n")
-    print(f"Target {run['target']} · applied {s['applied']} · skipped {s['skipped']} · "
+    print(f"Target {run['target']} · applied {s['applied']} · unconfirmed {s['unconfirmed']} · skipped {s['skipped']} · "
           f"blocked {s['blocked']} · needs input {s['needs_input']} · in progress {s['in_progress']}\n")
-    for status, label in (("applied", "Applied"), ("needs_input", "Needs your input"),
+    for status, label in (("applied", "Applied"), ("unconfirmed", "May have been submitted, check by hand"),
+                          ("needs_input", "Needs your input"),
                           ("blocked", "Blocked"), ("in_progress", "Still open"), ("skipped", "Skipped")):
         rows = [x for x in apps if x["status"] == status]
         if not rows:
