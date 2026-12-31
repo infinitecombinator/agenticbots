@@ -1,0 +1,13 @@
+# Personal data, documents, application history
+/private/
+**/*[Rr]esume*.pdf
+**/*[Cc]over*[Ll]etter*.pdf
+**/*[Tt]ranscript*.pdf
+
+# Scratch
+/tmp/
+/output/
+__pycache__/
+*.pyc
+.DS_Store
+.env

@@ -5,5 +5,17 @@ One folder per project.
 | Project | What it does | License |
 |---|---|---|
 | [applypilot](applypilot/) | Finds jobs, tailors a resume for each, and fills in applications. Start with [SETUP.md](applypilot/SETUP.md). | AGPL-3.0, modified from [Pickle-Pixel/ApplyPilot](https://github.com/Pickle-Pixel/ApplyPilot) |
+| [job-application-skill](job-application-skill/) | A Claude Code skill that applies to jobs in your own signed-in Chrome, built around Handshake. Start with [SETUP.md](job-application-skill/SETUP.md). | MIT, modified from [LuizFelipeBarbosa/job-application-skill](https://github.com/LuizFelipeBarbosa/job-application-skill) |
 
-Keep personal data and API keys out of this repository. ApplyPilot stores its own in `~/.applypilot/`.
+## Which job bot to use
+
+| | applypilot | job-application-skill |
+|---|---|---|
+| Best for | Searching many boards and ranking what to apply to | A specific posting, or a site you are signed in to |
+| Browser | Separate, empty Chrome profile | Your own Chrome, with your logins |
+| Access | Browser tools only | Whatever your Claude Code session allows, including Gmail |
+| Needs | Python, Node.js, a Gemini or OpenAI key | Claude in Chrome, `uv`, a Mac for saved passwords |
+
+They are separate programs with separate logs. **Neither knows what the other has applied to**, so do not point both at the same jobs.
+
+Keep personal data and API keys out of this repository. ApplyPilot stores its own in `~/.applypilot/`; the skill uses `job-application-skill/private/`, which git ignores.

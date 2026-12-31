@@ -1,0 +1,23 @@
+name: job-application-skill
+
+on:
+  workflow_dispatch:
+  push:
+    paths: ["job-application-skill/**", ".github/workflows/job-application-skill.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: job-application-skill
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pytest reportlab pypdfium2
+      - run: pytest tests/ -v
