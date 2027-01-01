@@ -1,7 +1,7 @@
 import json
 import sys
 import threading
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -17,7 +17,7 @@ URL = "https://jobs.ashbyhq.com/acme/abc-1"
 def sheet(tmp_path, monkeypatch):
     """A stand-in for the web app, answering like Google (redirect, then JSON)."""
     monkeypatch.setenv("JOBLOG_PATH", str(tmp_path / "log.db"))
-    state = {"rows": [], "added": [], "reply": ""}
+    state = {"rows": [], "claims": [], "added": [], "calls": [], "reply": ""}
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
@@ -25,7 +25,13 @@ def sheet(tmp_path, monkeypatch):
             if body["token"] != "good":
                 result = {"ok": False, "error": "wrong token"}
             elif body["action"] == "list":
-                result = {"ok": True, "rows": state["rows"]}
+                result = {"ok": True, "rows": state["rows"], "claims": state["claims"]}
+            elif body["action"] == "claim":
+                state["calls"].append("claim")
+                result = {"ok": True, "claims": state["claims"] + [claim(**body["job"])] + state.get("late", [])}
+            elif body["action"] in ("unclaim", "unsure"):
+                state["calls"].append(body["action"])
+                result = {"ok": True}
             else:
                 state["added"].append(body["job"])
                 result = {"ok": True}
@@ -49,6 +55,12 @@ def sheet(tmp_path, monkeypatch):
         {"url": f"http://127.0.0.1:{server.server_port}/", "token": "good"}))
     yield state
     state["stop"]()
+
+
+def claim(bot, company="", title="", url="", id="", status="applying", minutes_ago=1):
+    at = datetime.now(timezone.utc) - timedelta(minutes=minutes_ago)
+    return {"row": 2, "at": at.strftime("%Y-%m-%dT%H:%M:%SZ"), "company": company, "title": title,
+            "url": url, "bot": bot, "status": status, "id": id}
 
 
 def row(company, title, notes="", days_ago=1):
@@ -76,6 +88,7 @@ def test_only_confirmed_applications_are_sent_and_only_once(sheet):
     joblog.finish("a", "1", [URL], "Acme", "Analyst", details={"salary": "$1", "confirmation": "Thank you"})
     joblog.finish("a", "2", ["https://x.com/2"], "B", "C", status="unsure")
     joblog.sync()
+    assert sheet["calls"] == ["unsure"]
     joblog.finish("a", "1", [URL], "Acme", "Analyst")
     joblog.sync()
     assert len(sheet["added"]) == 1
@@ -101,3 +114,50 @@ def test_wrong_token_is_an_error(sheet, tmp_path):
 def test_no_tracker_is_fine(tmp_path, monkeypatch):
     monkeypatch.setenv("JOBLOG_PATH", str(tmp_path / "other" / "log.db"))
     joblog.sync()
+
+
+def test_job_claimed_on_another_computer_is_blocked(sheet):
+    sheet["claims"] = [claim("grok", "Acme", "Analyst", URL)]
+    joblog.sync()
+    assert joblog.reserve("a", "1", [URL])["status"] == "in_progress"
+
+
+def test_simultaneous_claim_the_higher_row_wins(sheet):
+    joblog.sync()
+    sheet["claims"] = [claim("grok", "Acme", "Analyst", URL)]  # arrives after our last look
+    blocked = joblog.reserve("a", "1", [URL], "Acme", "Analyst")
+    assert "grok" in joblog.describe(blocked)
+    assert sheet["calls"] == ["claim", "unclaim"] and joblog.find([URL]) is None
+    sheet["claims"], sheet["late"] = [], [claim("grok", "Acme", "Analyst", URL)]
+    assert joblog.reserve("a", "1", [URL], "Acme", "Analyst") is None
+
+
+def test_abandoned_claims_expire_but_unsure_ones_do_not(sheet):
+    sheet["claims"] = [claim("grok", "Acme", "Analyst", URL, minutes_ago=180)]
+    joblog.sync()
+    assert joblog.find([URL]) is None
+    sheet["claims"][0]["status"] = "unsure"
+    joblog.sync()
+    assert joblog.find([URL])["status"] == "unsure"
+
+
+def test_own_claim_in_the_sheet_does_not_block_resuming(sheet):
+    joblog.reserve("a", "1", [URL])
+    sheet["claims"] = [claim("a", url=URL, id=joblog._remote_id("a", "1"))]
+    joblog.sync()
+    assert joblog.reserve("a", "1", [URL]) is None
+
+
+def test_reserve_fails_closed_when_the_sheet_goes_away(sheet):
+    sheet["stop"]()
+    with pytest.raises(joblog.TrackerError):
+        joblog.reserve("a", "1", [URL])
+    assert joblog.find([URL]) is None
+
+
+def test_unsure_later_marked_applied_is_sent(sheet):
+    joblog.finish("a", "1", [URL], "Acme", "Analyst", status="unsure")
+    joblog.push()
+    joblog.finish("a", "1", [URL], "Acme", "Analyst")
+    joblog.push()
+    assert len(sheet["added"]) == 1

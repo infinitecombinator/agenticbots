@@ -181,16 +181,20 @@ def _now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
 
+def _same(shared_keys, company, title, other_company, other_title) -> bool:
+    """Is it the same job? `company` and `title` must already be normalized."""
+    same_title = bool(title) and norm_text(other_title) == title
+    by_url = any(not _is_generic(k) or same_title for k in shared_keys)
+    return by_url or (same_title and bool(company) and norm_company(other_company) == company)
+
+
 def _find(conn, urls, company, title) -> list[dict]:
     keys = {k for k in map(job_key, urls) if k}
     company, title = norm_company(company), norm_text(title)
     found = []
     for row in conn.execute("SELECT * FROM jobs ORDER BY id"):
         shared = keys & {r["key"] for r in conn.execute("SELECT key FROM keys WHERE job_id = ?", (row["id"],))}
-        same_title = bool(title) and norm_text(row["title"]) == title
-        by_url = any(not _is_generic(k) or same_title for k in shared)
-        by_name = same_title and bool(company) and norm_company(row["company"]) == company
-        if by_url or by_name:
+        if _same(shared, company, title, row["company"], row["title"]):
             found.append(dict(row))
     return found
 
@@ -236,14 +240,15 @@ def finish(bot: str, ref: str, urls, company="", title="", status="applied", det
         raise ValueError(f"invalid status: {status}")
     with _transaction() as conn:
         _save(conn, bot, ref, urls, company, title, status)
-        if status == "applied" and tracker_config():
-            _queue(conn, bot, ref, urls, company, title, details or {})
+        if tracker_config():
+            _queue(conn, bot, ref, urls, company, title, status, details or {})
 
 
 def release(bot: str, ref: str) -> None:
     """Drop a claim after an attempt that definitely did not submit."""
     with _transaction() as conn:
         conn.execute("DELETE FROM jobs WHERE bot = ? AND ref = ? AND status = 'in_progress'", (bot, ref))
+    _unclaim(bot, ref)
 
 
 def describe(row: dict) -> str:
@@ -254,6 +259,7 @@ def describe(row: dict) -> str:
 
 TRACKER = "tracker"  # the bot name used for rows imported from the sheet
 REAPPLY_AFTER = timedelta(days=730)
+CLAIM_EXPIRES = timedelta(hours=2)  # a bot that crashed should not hold a job forever
 
 
 class TrackerError(RuntimeError):
@@ -281,17 +287,73 @@ def _call(config: dict, action: str, **data) -> dict:
     return result
 
 
-def _queue(conn, bot, ref, urls, company, title, details) -> None:
+def _remote_id(bot: str, ref: str) -> str:
+    return hashlib.sha256(f"{bot}\n{ref}".encode()).hexdigest()[:12]
+
+
+def _unclaim(bot: str, ref: str) -> None:
+    config = tracker_config()
+    if config:
+        try:
+            _call(config, "unclaim", job={"id": _remote_id(bot, ref)})
+        except TrackerError:
+            pass  # the claim expires by itself
+
+
+def _active(claim: dict) -> bool:
+    if claim["status"].strip().lower() != "applying":
+        return True  # unsure, or anything unexpected: stays until a person clears it
+    try:
+        at = datetime.fromisoformat(claim["at"].strip().replace("Z", "+00:00"))
+    except ValueError:
+        return True
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=timezone.utc)
+    return datetime.now(timezone.utc) - at < CLAIM_EXPIRES
+
+
+def reserve(bot: str, ref: str, urls, company="", title="") -> dict | None:
+    """Like claim(), and also reserves the job in the tracker's Bot Claims tab,
+    where bots on other computers can see it. If two bots claim the same job at
+    once, the one whose row is higher keeps it."""
+    row = claim(bot, ref, urls, company, title)
+    config = tracker_config()
+    if row or not config:
+        return row
+    urls = [u for u in urls if u]
+    me = _remote_id(bot, ref)
+    try:
+        claims = _call(config, "claim", job={
+            "id": me, "bot": bot, "company": company, "title": title, "url": " ".join(dict.fromkeys(urls))})["claims"]
+    except TrackerError:
+        release(bot, ref)
+        raise
+    keys = {k for k in map(job_key, urls) if k}
+    for other in claims:
+        if other["id"] == me:
+            break
+        shared = keys & {job_key(u) for u in other["url"].split()}
+        if _active(other) and _same(shared, norm_company(company), norm_text(title), other["company"], other["title"]):
+            release(bot, ref)
+            return {"id": "-", "bot": other["bot"] or "another bot", "ref": other["id"], "company": other["company"],
+                    "title": other["title"], "status": "in_progress" if other["status"] == "applying" else "unsure"}
+    return None
+
+
+def _queue(conn, bot, ref, urls, company, title, status, details) -> None:
     job_id = conn.execute("SELECT id FROM jobs WHERE bot = ? AND ref = ?", (bot, ref)).fetchone()[0]
     links = " ".join(dict.fromkeys(u for u in urls if u))
     payload = {
-        "id": hashlib.sha256(f"{bot}\n{ref}".encode()).hexdigest()[:12],
+        "action": "add" if status == "applied" else "unsure",
+        "id": _remote_id(bot, ref), "bot": bot, "url": links,
         "applied_at": _now(), "company": company or "(see link)", "title": title or "(see link)",
         "location": details.get("location") or "", "salary": details.get("salary") or "",
         "resume": details.get("resume") or "",
         "notes": f"Confirmation: {(details.get('confirmation') or 'seen by bot, text not recorded')[:300]}. {links}, by {bot}.",
     }
-    conn.execute("INSERT OR IGNORE INTO outbox (job_id, payload) VALUES (?, ?)", (job_id, json.dumps(payload)))
+    old = conn.execute("SELECT payload FROM outbox WHERE job_id = ?", (job_id,)).fetchone()
+    if not old or json.loads(old["payload"])["action"] != payload["action"]:
+        conn.execute("INSERT OR REPLACE INTO outbox (job_id, payload) VALUES (?, ?)", (job_id, json.dumps(payload)))
 
 
 def _too_old(date: str) -> bool:
@@ -309,7 +371,8 @@ def push() -> int:
     with _transaction() as conn:
         rows = conn.execute("SELECT job_id, payload FROM outbox WHERE sent = 0 ORDER BY job_id").fetchall()
     for row in rows:
-        _call(config, "add", job=json.loads(row["payload"]))
+        job = json.loads(row["payload"])
+        _call(config, job.pop("action"), job=job)
         with _transaction() as conn:
             conn.execute("UPDATE outbox SET sent = 1 WHERE job_id = ?", (row["job_id"],))
     return len(rows)
@@ -320,12 +383,18 @@ def pull() -> int:
     config = tracker_config()
     if not config:
         return 0
-    rows = [r for r in _call(config, "list")["rows"] if not _too_old(r["date"])]
+    reply = _call(config, "list")
+    rows = [r for r in reply["rows"] if not _too_old(r["date"])]
     with _transaction() as conn:
         conn.execute("DELETE FROM jobs WHERE bot = ?", (TRACKER,))
         for n, r in enumerate(rows):
             urls = [u.rstrip(".,;)'\"") for u in re.findall(r"https?://[^\s<>]+", " ".join((r["company"], r["title"], r["notes"])))]
             _save(conn, TRACKER, str(n), urls, r["company"], r["title"], "applied")
+        ours = {_remote_id(r["bot"], r["ref"]) for r in conn.execute("SELECT bot, ref FROM jobs WHERE bot != ?", (TRACKER,))}
+        for c in reply["claims"]:
+            if c["id"] not in ours and _active(c):
+                _save(conn, TRACKER, f"claim {c['row']}", c["url"].split(), c["company"], c["title"],
+                      "in_progress" if c["status"] == "applying" else "unsure")
     return len(rows)
 
 
@@ -394,7 +463,10 @@ def main(argv=None) -> int:
         print("synced")
     else:
         with _transaction() as conn:
+            row = conn.execute("SELECT bot, ref FROM jobs WHERE id = ?", (args.id,)).fetchone()
             gone = conn.execute("DELETE FROM jobs WHERE id = ?", (args.id,)).rowcount
+        if row:
+            _unclaim(row["bot"], row["ref"])
         print("removed" if gone else f"no record #{args.id}")
         return 0 if gone else 1
     return 0

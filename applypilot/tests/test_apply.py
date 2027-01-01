@@ -222,3 +222,13 @@ def test_no_password_means_no_accounts(add_job, app, profile):
     assert "Never create an account" in prompt.build_prompt(job, "R")
     profile["personal"]["password"] = "pw"
     assert "Never create an account" not in prompt.build_prompt(job, "R")
+
+
+def test_stops_when_the_tracker_fails_during_a_claim(add_job, conn, results, monkeypatch):
+    def unavailable(job, reserve=True):
+        raise shared_log.TrackerUnavailable("gone")
+    monkeypatch.setattr(shared_log, "blocked_by", unavailable)
+    add_job("https://x.com/1")
+    seen = results("applied")
+    assert launcher.worker_loop(limit=1) == (0, 0)
+    assert seen == [] and status(conn, "https://x.com/1") is None

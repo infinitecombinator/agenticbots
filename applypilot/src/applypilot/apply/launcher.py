@@ -692,7 +692,13 @@ def worker_loop(worker_id: int = 0, limit: int = 1,
 
         empty_polls = 0
 
-        blocked = shared_log.blocked_by(job, reserve=not dry_run)
+        try:
+            blocked = shared_log.blocked_by(job, reserve=not dry_run)
+        except shared_log.TrackerUnavailable as e:
+            release_lock(job["url"])
+            add_event(f"[W{worker_id}] Stopping: {str(e)[:70]}")
+            logger.error("Not applying, to avoid duplicates: %s", e)
+            break
         if blocked:
             mark_result(job["url"], "duplicate", blocked, permanent=True)
             add_event(f"[W{worker_id}] Already {blocked[:60]}")

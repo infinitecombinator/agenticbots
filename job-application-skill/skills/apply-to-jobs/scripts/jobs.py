@@ -68,9 +68,9 @@ def reserve(app: dict) -> None:
     """Reserve a job in the shared log, or exit if any bot already has it."""
     try:
         joblog.sync()
+        row = joblog.reserve(BOT, app["id"], app["urls"], app["company"], app["title"])
     except joblog.TrackerError as e:
         sys.exit(f"error: do not apply: {e}")
-    row = joblog.claim(BOT, app["id"], app["urls"], app["company"], app["title"])
     if row:
         sys.exit(f"error: do not apply: {joblog.describe(row)}")
 

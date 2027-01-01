@@ -24,6 +24,10 @@ def _joblog():
     return module
 
 
+class TrackerUnavailable(Exception):
+    """The tracker went away, so duplicates cannot be ruled out."""
+
+
 def _details(job: dict) -> dict:
     return {
         "urls": [job["url"], job.get("application_url")],
@@ -51,7 +55,10 @@ def blocked_by(job: dict, reserve: bool = True) -> str | None:
     """Reserve a job. Returns why it is unavailable, or None if it is ours."""
     log = _joblog()
     if reserve:
-        row = log.claim(BOT, job["url"], **_details(job))
+        try:
+            row = log.reserve(BOT, job["url"], **_details(job))
+        except log.TrackerError as e:
+            raise TrackerUnavailable(str(e)) from e
     else:
         row = log.find(**_details(job))
     return log.describe(row) if row else None
