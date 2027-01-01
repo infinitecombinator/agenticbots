@@ -31,7 +31,7 @@ Another bot also applies for the same candidate. Coordinate with it through the 
 
 Columns A-G: Claimed at (UTC), Company, Role, Link, Bot, Status, ID. If the tab is missing, create it with that header row and format it as plain text.
 
-1. Before opening an application, read the tab. Skip the job if the same link, or the same company and role, is listed as "unsure", or as "applying" and claimed less than 2 hours ago.
+1. Before opening an application, read the tab. Skip the job if the same link, or the same company, is listed as "unsure", or as "applying" and claimed less than 2 hours ago.
 2. Otherwise add a row in the first empty row below all others: current UTC time like 2027-01-01T18:00:00Z, company, role, application link, your name, applying. Leave ID blank.
 3. Re-read the tab. If a higher row still covers the same job by the rule in step 1, clear your row and skip the job.
 4. If you have been on one application for more than 90 minutes, stop and clear your row.

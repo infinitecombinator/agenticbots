@@ -62,7 +62,8 @@ def norm_text(text: str | None) -> str:
 
 
 def norm_company(name: str | None) -> str:
-    words = norm_text(name).split()
+    name = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", name or "")  # [Acme](https://...) -> Acme
+    words = norm_text(re.sub(r"\([^)]*\)", " ", name) or name).split()
     while len(words) > 1 and words[-1] in COMPANY_SUFFIXES:
         words.pop()
     return " ".join(words)
@@ -181,11 +182,17 @@ def _now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
 
+# Placeholders that many unrelated employers post under
+UNNAMED = {"confidential", "confidential company", "stealth", "stealth startup", "see link"}
+
+
 def _same(shared_keys, company, title, other_company, other_title) -> bool:
     """Is it the same job? `company` and `title` must already be normalized."""
     same_title = bool(title) and norm_text(other_title) == title
     by_url = any(not _is_generic(k) or same_title for k in shared_keys)
-    return by_url or (same_title and bool(company) and norm_company(other_company) == company)
+    same_company = bool(company) and norm_company(other_company) == company
+    once = company not in UNNAMED and os.environ.get("JOBLOG_SAME_COMPANY") != "allow"
+    return by_url or (same_company and (same_title or once))
 
 
 def _find(conn, urls, company, title) -> list[dict]:

@@ -148,7 +148,8 @@ def results(no_chrome, monkeypatch):
 def test_job_applied_to_by_another_bot_is_skipped(add_job, conn, results):
     shared_log._joblog().finish("other-bot", "x", ["https://boards.greenhouse.io/acme/jobs/1"], "Acme, Inc.", "Analyst")
     add_job("https://indeed.com/viewjob?jk=1", score=9)
-    add_job("https://x.com/2", title="Other role")
+    add_job("https://indeed.com/viewjob?jk=3", title="Other role", score=9)
+    add_job("https://x.com/2", company="Globex")
     seen = results("applied")
     assert launcher.worker_loop(limit=1) == (1, 0)
     assert seen == ["https://x.com/2"]

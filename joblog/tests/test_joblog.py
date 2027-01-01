@@ -56,7 +56,15 @@ def test_release_frees_only_unfinished_jobs():
     assert joblog.find([ACME])
 
 
-def test_matches_company_and_title_across_sites():
+def test_one_application_per_company():
+    joblog.finish("a", "1", ["https://x.com/1"], "[Acme](https://acme.com) (YC26)", "Analyst")
+    joblog.finish("a", "2", ["https://x.com/2"], "Confidential", "Analyst")
+    assert joblog.find(["https://x.com/3"], "Acme Inc", "Chief of Staff")
+    assert joblog.find(["https://x.com/3"], "Confidential", "Chief of Staff") is None
+
+
+def test_matches_company_and_title_across_sites(monkeypatch):
+    monkeypatch.setenv("JOBLOG_SAME_COMPANY", "allow")
     joblog.finish("a", "1", ["https://indeed.com/viewjob?jk=1"], "Acme, Inc.", "Senior Analyst")
     assert joblog.find(["https://linkedin.com/jobs/view/2"], "ACME", "Senior  Analyst")
     assert joblog.find(["https://linkedin.com/jobs/view/2"], "Acme", "Analyst") is None

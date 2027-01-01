@@ -75,7 +75,8 @@ def test_history_blocks_by_link_and_by_name(sheet):
     assert joblog.claim("a", "1", [URL])["bot"] == "tracker"
     assert joblog.claim("a", "2", ["https://x.com/9"], "Globex", "Analyst")
     assert joblog.claim("a", "4", ["https://jobs.lever.co/initech/77-a"])
-    assert joblog.claim("a", "3", ["https://x.com/9"], "Globex", "Chief of Staff") is None
+    assert joblog.claim("a", "3", ["https://x.com/9"], "Globex", "Chief of Staff")
+    assert joblog.claim("a", "5", ["https://x.com/9"], "Umbrella", "Chief of Staff") is None
 
 
 def test_applications_over_two_years_old_do_not_block(sheet):

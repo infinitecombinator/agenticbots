@@ -31,6 +31,6 @@ For ApplyPilot, also run `applypilot apply --reset-failed` afterwards.
 ## What counts as the same job
 
 - The same job link, ignoring tracking tags, or the same job number on Workday, Greenhouse, Lever, Ashby, iCIMS, SmartRecruiters, or Handshake.
-- The same company and exact title, even on different sites. So if a company posts one title in two cities, the bots apply to only one.
+- The same company, whatever the role. Set `JOBLOG_SAME_COMPANY=allow` to apply to different roles at one company; the same title there is still blocked.
 
-It can miss a match when the title is worded differently on two sites and the links do not lead to the same application page.
+It can miss a match when the company name is written differently on two sites and the links do not lead to the same application page.
